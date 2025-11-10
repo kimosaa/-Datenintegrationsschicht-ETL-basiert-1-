@@ -1,0 +1,174 @@
+version: '3.8'
+
+services:
+  # ETL Application
+  etl-app:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    container_name: etl-integration-layer
+    volumes:
+      - ./config:/app/config
+      - ./data:/data
+      - ./logs:/logs
+      - ./src:/app/src  # For development
+    environment:
+      - PYTHONPATH=/app/src
+      - LOG_LEVEL=INFO
+      - PROMETHEUS_GATEWAY=http://prometheus-pushgateway:9091
+    env_file:
+      - .env
+    depends_on:
+      - postgres
+      - mongodb
+      - prometheus
+    networks:
+      - etl-network
+    restart: unless-stopped
+
+  # PostgreSQL Database
+  postgres:
+    image: postgres:15-alpine
+    container_name: etl-postgres
+    environment:
+      - POSTGRES_USER=etl_user
+      - POSTGRES_PASSWORD=etl_password
+      - POSTGRES_DB=etl_database
+    volumes:
+      - postgres-data:/var/lib/postgresql/data
+    ports:
+      - "5432:5432"
+    networks:
+      - etl-network
+    restart: unless-stopped
+
+  # MongoDB
+  mongodb:
+    image: mongo:7
+    container_name: etl-mongodb
+    environment:
+      - MONGO_INITDB_ROOT_USERNAME=etl_user
+      - MONGO_INITDB_ROOT_PASSWORD=etl_password
+    volumes:
+      - mongodb-data:/data/db
+    ports:
+      - "27017:27017"
+    networks:
+      - etl-network
+    restart: unless-stopped
+
+  # Apache Airflow (Webserver)
+  airflow-webserver:
+    image: apache/airflow:2.7.0-python3.11
+    container_name: etl-airflow-webserver
+    command: webserver
+    environment:
+      - AIRFLOW__CORE__EXECUTOR=LocalExecutor
+      - AIRFLOW__DATABASE__SQL_ALCHEMY_CONN=postgresql+psycopg2://airflow:airflow@airflow-postgres:5432/airflow
+      - AIRFLOW__CORE__LOAD_EXAMPLES=False
+      - AIRFLOW__WEBSERVER__EXPOSE_CONFIG=True
+    volumes:
+      - ./airflow/dags:/opt/airflow/dags
+      - ./src:/opt/airflow/src
+      - ./config:/opt/airflow/config
+      - airflow-logs:/opt/airflow/logs
+    ports:
+      - "8080:8080"
+    depends_on:
+      - airflow-postgres
+      - airflow-scheduler
+    networks:
+      - etl-network
+    restart: unless-stopped
+
+  # Apache Airflow (Scheduler)
+  airflow-scheduler:
+    image: apache/airflow:2.7.0-python3.11
+    container_name: etl-airflow-scheduler
+    command: scheduler
+    environment:
+      - AIRFLOW__CORE__EXECUTOR=LocalExecutor
+      - AIRFLOW__DATABASE__SQL_ALCHEMY_CONN=postgresql+psycopg2://airflow:airflow@airflow-postgres:5432/airflow
+      - AIRFLOW__CORE__LOAD_EXAMPLES=False
+    volumes:
+      - ./airflow/dags:/opt/airflow/dags
+      - ./src:/opt/airflow/src
+      - ./config:/opt/airflow/config
+      - airflow-logs:/opt/airflow/logs
+    depends_on:
+      - airflow-postgres
+    networks:
+      - etl-network
+    restart: unless-stopped
+
+  # Airflow PostgreSQL
+  airflow-postgres:
+    image: postgres:15-alpine
+    container_name: etl-airflow-postgres
+    environment:
+      - POSTGRES_USER=airflow
+      - POSTGRES_PASSWORD=airflow
+      - POSTGRES_DB=airflow
+    volumes:
+      - airflow-postgres-data:/var/lib/postgresql/data
+    networks:
+      - etl-network
+    restart: unless-stopped
+
+  # Prometheus
+  prometheus:
+    image: prom/prometheus:latest
+    container_name: etl-prometheus
+    command:
+      - '--config.file=/etc/prometheus/prometheus.yml'
+      - '--storage.tsdb.path=/prometheus'
+    volumes:
+      - ./docker/prometheus/prometheus.yml:/etc/prometheus/prometheus.yml
+      - prometheus-data:/prometheus
+    ports:
+      - "9090:9090"
+    networks:
+      - etl-network
+    restart: unless-stopped
+
+  # Prometheus Pushgateway
+  prometheus-pushgateway:
+    image: prom/pushgateway:latest
+    container_name: etl-pushgateway
+    ports:
+      - "9091:9091"
+    networks:
+      - etl-network
+    restart: unless-stopped
+
+  # Grafana
+  grafana:
+    image: grafana/grafana:latest
+    container_name: etl-grafana
+    environment:
+      - GF_SECURITY_ADMIN_USER=admin
+      - GF_SECURITY_ADMIN_PASSWORD=admin
+      - GF_INSTALL_PLUGINS=grafana-piechart-panel
+    volumes:
+      - grafana-data:/var/lib/grafana
+      - ./docker/grafana/dashboards:/etc/grafana/provisioning/dashboards
+      - ./docker/grafana/datasources:/etc/grafana/provisioning/datasources
+    ports:
+      - "3000:3000"
+    depends_on:
+      - prometheus
+    networks:
+      - etl-network
+    restart: unless-stopped
+
+volumes:
+  postgres-data:
+  mongodb-data:
+  airflow-postgres-data:
+  airflow-logs:
+  prometheus-data:
+  grafana-data:
+
+networks:
+  etl-network:
+    driver: bridge

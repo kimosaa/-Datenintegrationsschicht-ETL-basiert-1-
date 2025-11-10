@@ -1,0 +1,87 @@
+# Example ETL Pipeline Configuration
+
+name: example_user_pipeline
+description: Example pipeline extracting user data from PostgreSQL, transforming, and loading to S3
+
+# Data Source Connector
+connector:
+  type: sql
+  name: postgresql_users
+  extraction_mode: batch  # batch, stream, incremental
+  batch_size: 1000
+  retry_attempts: 3
+  timeout: 30
+  config:
+    connection_string: ${DB_CONNECTION_STRING}
+    pool_size: 5
+    max_overflow: 10
+
+# Transformation Chain
+transformers:
+  # Step 1: Map schema fields
+  - type: schema_mapper
+    name: map_user_schema
+    config:
+      mapping:
+        user_id: id
+        user_name: full_name
+        user_email: email_address
+        created_at: registration_date
+      strict: false
+
+  # Step 2: Clean data
+  - type: data_cleaner
+    name: clean_user_data
+    config:
+      remove_duplicates: true
+      duplicate_keys: [id]
+      fill_nulls:
+        status: active
+        role: user
+      trim_strings: true
+      lowercase_fields: [email_address]
+      remove_fields: [password_hash, internal_notes]
+
+  # Step 3: Validate schema
+  - type: json_schema_validator
+    name: validate_users
+    config:
+      strict: true
+      schema:
+        type: object
+        required: [id, full_name, email_address]
+        properties:
+          id:
+            type: integer
+            minimum: 1
+          full_name:
+            type: string
+            minLength: 1
+          email_address:
+            type: string
+            format: email
+          registration_date:
+            type: string
+            format: date-time
+
+# Data Loader
+loader:
+  type: s3  # sql, parquet, s3, azure_blob, gcs
+  name: s3_data_lake
+  target: users/daily
+  config:
+    bucket: my-data-lake
+    aws_access_key_id: ${AWS_ACCESS_KEY_ID}
+    aws_secret_access_key: ${AWS_SECRET_ACCESS_KEY}
+    region_name: us-east-1
+
+# Scheduling (cron expression)
+schedule: "0 2 * * *"  # Daily at 2 AM UTC
+
+# Metadata
+metadata:
+  owner: data_team
+  team: analytics
+  tags: [users, daily, production]
+  priority: high
+  sla_hours: 4
